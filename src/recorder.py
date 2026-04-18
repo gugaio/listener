@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 import wave
 from dataclasses import dataclass
+from pathlib import Path
 
 from buffer import AudioBuffer, AudioChunk
 from config import RecordingConfig
+from vad import SpeechSegment, VoiceActivityDetector
 
 LOGGER = logging.getLogger(__name__)
 SAMPLE_WIDTH_BYTES = 2
@@ -23,12 +26,39 @@ else:
 @dataclass(slots=True)
 class RecordingResult:
     output_path: str
+    segments_path: str
     sample_rate: int
     duration_seconds: float
     frames_written: int
     chunks_processed: int
     buffered_duration_seconds: float
     buffered_chunks: int
+    segment_count: int
+
+
+def _save_segments_metadata(
+    segments_path: Path,
+    output_path: Path,
+    config: RecordingConfig,
+    sample_rate: int,
+    segments: list[SpeechSegment],
+) -> None:
+    payload = {
+        "audio_path": str(output_path),
+        "sample_rate": sample_rate,
+        "channels": config.channels,
+        "vad": {
+            "threshold": config.vad_threshold,
+            "min_speech_seconds": config.vad_min_speech_seconds,
+            "min_silence_seconds": config.vad_min_silence_seconds,
+        },
+        "segment_count": len(segments),
+        "segments": [segment.to_dict() for segment in segments],
+    }
+
+    with segments_path.open("w", encoding="utf-8") as segments_file:
+        json.dump(payload, segments_file, indent=2)
+        segments_file.write("\n")
 
 
 def _require_sounddevice():
@@ -76,10 +106,17 @@ def list_input_devices() -> list[dict[str, object]]:
 def record_to_wav(config: RecordingConfig) -> RecordingResult:
     sounddevice_module = _require_sounddevice()
     output_path = config.output_path()
+    segments_path = config.segments_path(output_path)
     sample_rate = _resolve_sample_rate(sounddevice_module, config)
     device_info = sounddevice_module.query_devices(device=config.device, kind="input")
     device_name = str(device_info["name"])
     audio_buffer = AudioBuffer(max_duration_seconds=config.buffer_seconds)
+    vad = VoiceActivityDetector(
+        threshold=config.vad_threshold,
+        min_speech_seconds=config.vad_min_speech_seconds,
+        min_silence_seconds=config.vad_min_silence_seconds,
+    )
+    segments: list[SpeechSegment] = []
 
     sounddevice_module.check_input_settings(
         device=config.device,
@@ -95,6 +132,12 @@ def record_to_wav(config: RecordingConfig) -> RecordingResult:
         "Chunk size: %s frames | Buffer window: %.1f seconds",
         config.blocksize,
         config.buffer_seconds,
+    )
+    LOGGER.info(
+        "VAD threshold: %.4f | Min speech: %.2fs | Min silence: %.2fs",
+        config.vad_threshold,
+        config.vad_min_speech_seconds,
+        config.vad_min_silence_seconds,
     )
     LOGGER.info("Output file: %s", output_path)
 
@@ -145,6 +188,7 @@ def record_to_wav(config: RecordingConfig) -> RecordingResult:
                         data=bytes(data),
                     )
                     trimmed_chunks = audio_buffer.append(chunk)
+                    vad_result = vad.process_chunk(chunk)
 
                     if overflowed:
                         LOGGER.warning("Input overflow detected while recording")
@@ -155,19 +199,23 @@ def record_to_wav(config: RecordingConfig) -> RecordingResult:
 
                     if LOGGER.isEnabledFor(logging.DEBUG):
                         LOGGER.debug(
-                            "Chunk %s received | start=%.3fs | duration=%.3fs | frames=%s | buffer=%.3fs/%s chunks",
+                            "Chunk %s received | start=%.3fs | duration=%.3fs | frames=%s | rms=%.4f | speech=%s | buffer=%.3fs/%s chunks",
                             chunk.index,
                             chunk.started_at,
                             chunk.duration_seconds,
                             chunk.frame_count,
+                            vad_result.rms,
+                            vad_result.is_speech,
                             audio_buffer.duration_seconds,
                             audio_buffer.chunk_count,
                         )
                     elif chunk.index == 1 or chunk.index % config.chunk_log_interval == 0:
                         LOGGER.info(
-                            "Chunk %s received | duration=%.3fs | written=%.2fs | buffer=%.2fs/%s chunks",
+                            "Chunk %s received | duration=%.3fs | rms=%.4f | speech=%s | written=%.2fs | buffer=%.2fs/%s chunks",
                             chunk.index,
                             chunk.duration_seconds,
+                            vad_result.rms,
+                            vad_result.is_speech,
                             frames_written / sample_rate,
                             audio_buffer.duration_seconds,
                             audio_buffer.chunk_count,
@@ -180,8 +228,52 @@ def record_to_wav(config: RecordingConfig) -> RecordingResult:
                             audio_buffer.duration_seconds,
                             audio_buffer.chunk_count,
                         )
+
+                    if vad_result.segment_started:
+                        LOGGER.info(
+                            "Speech started | chunk=%s | time=%.3fs | rms=%.4f",
+                            chunk.index,
+                            chunk.started_at,
+                            vad_result.rms,
+                        )
+
+                    if vad_result.completed_segment is not None:
+                        segments.append(vad_result.completed_segment)
+                        LOGGER.info(
+                            "Speech segment detected | id=%s | start=%.3fs | end=%.3fs | duration=%.3fs | speech_chunks=%s",
+                            vad_result.completed_segment.segment_id,
+                            vad_result.completed_segment.start_seconds,
+                            vad_result.completed_segment.end_seconds,
+                            vad_result.completed_segment.duration_seconds,
+                            vad_result.completed_segment.speech_chunks,
+                        )
+                    elif vad_result.discarded_candidate:
+                        LOGGER.debug(
+                            "Discarded short speech candidate ending at chunk %s",
+                            chunk.index,
+                        )
             except KeyboardInterrupt:
                 LOGGER.info("Stop requested by user")
+
+    final_segment = vad.flush()
+    if final_segment is not None:
+        segments.append(final_segment)
+        LOGGER.info(
+            "Speech segment detected at shutdown | id=%s | start=%.3fs | end=%.3fs | duration=%.3fs | speech_chunks=%s",
+            final_segment.segment_id,
+            final_segment.start_seconds,
+            final_segment.end_seconds,
+            final_segment.duration_seconds,
+            final_segment.speech_chunks,
+        )
+
+    _save_segments_metadata(
+        segments_path=segments_path,
+        output_path=output_path,
+        config=config,
+        sample_rate=sample_rate,
+        segments=segments,
+    )
 
     duration_seconds = frames_written / sample_rate if sample_rate else 0.0
     LOGGER.info("Recording finished")
@@ -191,14 +283,17 @@ def record_to_wav(config: RecordingConfig) -> RecordingResult:
         audio_buffer.duration_seconds,
         audio_buffer.chunk_count,
     )
+    LOGGER.info("Saved %s speech segment(s) to %s", len(segments), segments_path)
     LOGGER.info("Saved %.2f seconds to %s", duration_seconds, output_path)
 
     return RecordingResult(
         output_path=str(output_path),
+        segments_path=str(segments_path),
         sample_rate=sample_rate,
         duration_seconds=duration_seconds,
         frames_written=frames_written,
         chunks_processed=chunks_processed,
         buffered_duration_seconds=audio_buffer.duration_seconds,
         buffered_chunks=audio_buffer.chunk_count,
+        segment_count=len(segments),
     )

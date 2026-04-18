@@ -18,3 +18,11 @@ def test_output_path_adds_wav_extension_to_custom_filename(tmp_path):
     output_path = config.output_path(now=datetime(2026, 4, 17, 9, 30, 45))
 
     assert output_path == tmp_path / "meeting-notes.wav"
+
+
+def test_segments_and_transcript_paths_are_derived_from_audio_path(tmp_path):
+    config = RecordingConfig(output_dir=tmp_path)
+    audio_path = tmp_path / "meeting.wav"
+
+    assert config.segments_path(audio_path) == tmp_path / "meeting.segments.json"
+    assert config.transcript_path(audio_path) == tmp_path / "meeting.transcript.json"

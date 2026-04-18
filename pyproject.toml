@@ -9,6 +9,7 @@ description = "Minimal macOS microphone recorder for meeting capture."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "parakeet-mlx>=0.5.1",
     "sounddevice>=0.4.7",
 ]
 
@@ -26,4 +27,4 @@ testpaths = ["tests"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["main", "cli", "config", "recorder", "buffer"]
+py-modules = ["main", "cli", "config", "recorder", "buffer", "vad", "transcriber"]

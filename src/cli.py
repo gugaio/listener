@@ -6,6 +6,7 @@ from pathlib import Path
 
 from config import RecordingConfig
 from recorder import list_input_devices, record_to_wav
+from transcriber import AudioTranscriber
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(message)s"
 
@@ -21,6 +22,13 @@ def positive_int(value: str) -> int:
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("value must be greater than zero")
+    return parsed
+
+
+def unit_float(value: str) -> float:
+    parsed = float(value)
+    if not 0 < parsed <= 1:
+        raise argparse.ArgumentTypeError("value must be between 0 and 1")
     return parsed
 
 
@@ -41,7 +49,7 @@ def configure_logging(level: str) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meeting-listener",
-        description="Record microphone audio on macOS and save it as WAV.",
+        description="Record microphone audio on macOS, detect speech, and transcribe segments with Parakeet MLX.",
     )
     parser.add_argument(
         "--log-level",
@@ -60,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     record_parser = subparsers.add_parser(
         "record",
-        help="Start recording from the microphone.",
+        help="Start recording, detect speech segments, and transcribe them.",
     )
     record_parser.add_argument(
         "--duration",
@@ -110,6 +118,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=10,
         help="Emit an INFO chunk log every N chunks. Use DEBUG to log every chunk.",
     )
+    record_parser.add_argument(
+        "--vad-threshold",
+        type=unit_float,
+        default=0.015,
+        help="Normalized RMS threshold used to classify a chunk as speech.",
+    )
+    record_parser.add_argument(
+        "--vad-min-speech-seconds",
+        type=positive_float,
+        default=0.2,
+        help="Discard speech candidates shorter than this duration.",
+    )
+    record_parser.add_argument(
+        "--vad-min-silence-seconds",
+        type=positive_float,
+        default=0.5,
+        help="Close an active speech segment after this much trailing silence.",
+    )
+    record_parser.add_argument(
+        "--asr-model",
+        help="Optional Parakeet MLX model override.",
+    )
     record_parser.set_defaults(command="record")
 
     return parser
@@ -143,8 +173,17 @@ def handle_record(args: argparse.Namespace) -> int:
         blocksize=args.blocksize,
         buffer_seconds=args.buffer_seconds,
         chunk_log_interval=args.chunk_log_interval,
+        vad_threshold=args.vad_threshold,
+        vad_min_speech_seconds=args.vad_min_speech_seconds,
+        vad_min_silence_seconds=args.vad_min_silence_seconds,
+        asr_model=args.asr_model,
     )
-    record_to_wav(config)
+    recording_result = record_to_wav(config)
+    transcriber = AudioTranscriber(config)
+    transcriber.transcribe_recording(
+        audio_path=Path(recording_result.output_path),
+        segments_path=Path(recording_result.segments_path),
+    )
     return 0
 
 

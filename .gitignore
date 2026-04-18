@@ -2,6 +2,7 @@
 __pycache__/
 *.py[codz]
 *$py.class
+.DS_Store
 
 # C extensions
 *.so
@@ -208,3 +209,5 @@ __marimo__/
 
 # Project data outputs
 data/recordings/*.wav
+data/recordings/*.segments.json
+data/recordings/*.transcript.json

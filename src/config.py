@@ -9,6 +9,10 @@ DEFAULT_BLOCKSIZE = 1_024
 DEFAULT_CHANNELS = 1
 DEFAULT_BUFFER_SECONDS = 30.0
 DEFAULT_CHUNK_LOG_INTERVAL = 10
+DEFAULT_VAD_THRESHOLD = 0.015
+DEFAULT_VAD_MIN_SPEECH_SECONDS = 0.2
+DEFAULT_VAD_MIN_SILENCE_SECONDS = 0.5
+DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 
 
 @dataclass(slots=True)
@@ -22,6 +26,10 @@ class RecordingConfig:
     blocksize: int = DEFAULT_BLOCKSIZE
     buffer_seconds: float = DEFAULT_BUFFER_SECONDS
     chunk_log_interval: int = DEFAULT_CHUNK_LOG_INTERVAL
+    vad_threshold: float = DEFAULT_VAD_THRESHOLD
+    vad_min_speech_seconds: float = DEFAULT_VAD_MIN_SPEECH_SECONDS
+    vad_min_silence_seconds: float = DEFAULT_VAD_MIN_SILENCE_SECONDS
+    asr_model: str | None = None
 
     def ensure_output_dir(self) -> Path:
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -35,3 +43,9 @@ class RecordingConfig:
             filename = f"{filename}.wav"
 
         return self.ensure_output_dir() / filename
+
+    def segments_path(self, audio_path: Path) -> Path:
+        return audio_path.with_suffix(".segments.json")
+
+    def transcript_path(self, audio_path: Path) -> Path:
+        return audio_path.with_suffix(".transcript.json")
